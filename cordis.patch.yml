@@ -1,0 +1,22 @@
+# Bundle patch：在 profile 上插入一行「同工作区 agent 总线」。
+#
+# 行名 @jinngoo/dsh-agent-bus 从 profile 自己的 node_modules 解析；本包由
+# plugin_manager 的 install_bundle（或 `dsh plugin --profile <name> add <path>`）安装。
+# 插件是 Host-only、零运行时依赖，所有会话共用这一行；按「会话原始工作目录
+#（session.header.cwd）」各自使用 <cwd>/.dsh/agent-bus 文件总线，不需要按工作区配置。
+#
+# 可覆盖的 config（不写即用默认值）：
+#   dir:                    总线目录，相对工作区根（默认 .dsh/agent-bus；不许逃出工作区）
+#   pollIntervalMs:         轮询收件箱与刷新心跳的间隔毫秒（默认 1000，范围 200–60000）
+#   heartbeatIntervalMs:    在岗卡重写间隔毫秒（默认 5000）
+#   peerTtlMs:              在岗卡有效期毫秒（默认 45000）；超过即视为不在岗
+#   maxMessageChars:        单条消息最长字符数（默认 8000）
+#   maxMessagesPerMinute:   每个会话每分钟最多发送条数（默认 20）
+#   includeSubagents:       是否把子 agent 也列进 workspace_agents（默认 false）
+#   waitMaxMs:              workspace_message 的 wait_ms 上限（默认 120000）
+#
+# 只插入一行，不改 profile 的 cordis.patch.yml，也不写 $DSH_HOME。
+- insert:
+    - id: agent-bus
+      name: '@jinngoo/dsh-agent-bus'
+      config: {}

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Workspace agent bus",
+    "description": "Lets agents working in the same workspace discover each other, ask questions and send notices: lists the sessions on duty in the same working directory (including other DSH processes), delivers a message to one of them, and can wait for a reply. State lives only in a .dsh/agent-bus file bus inside the workspace; no DSH core changes."
+  }
+}

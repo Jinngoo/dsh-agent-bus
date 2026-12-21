@@ -1,0 +1,53 @@
+{
+  "name": "@jinngoo/dsh-agent-bus",
+  "version": "0.1.0",
+  "description": "DSH Host 插件：同工作区在岗 agent 的发现与传话。基于工作区目录下的文件总线（.dsh/agent-bus），跨会话、跨 DSH 进程列出同工作目录下在岗的 agent，并支持带等待的询问与通知，让并行工作的多个 agent 能就并发改动互相确认。",
+  "author": "Jinngoo <jinngoo@qq.com> (https://github.com/Jinngoo)",
+  "license": "MIT",
+  "type": "module",
+  "main": "src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22",
+    "dsh": "^0.3.0-rc.4"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "scripts": {
+    "test": "node --test tests/bus.test.mjs tests/plugin.test.mjs"
+  },
+  "keywords": [
+    "deepseek",
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "agents",
+    "workspace",
+    "coordination"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Jinngoo/dsh-agent-bus.git"
+  },
+  "homepage": "https://github.com/Jinngoo/dsh-agent-bus#readme",
+  "bugs": {
+    "url": "https://github.com/Jinngoo/dsh-agent-bus/issues"
+  }
+}

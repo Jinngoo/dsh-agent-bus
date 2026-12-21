@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none">
+  <defs>
+    <mask id="agent-bus-cut" maskUnits="userSpaceOnUse" x="0" y="0" width="36" height="36">
+      <rect width="36" height="36" fill="#ffffff"/>
+      <path d="M5 9.5C5 7.57 6.57 6 8.5 6h9C19.43 6 21 7.57 21 9.5v7c0 1.93-1.57 3.5-3.5 3.5H12.2l-4.05 3.1c-.62.48-1.35.04-1.35-.74V20.6c-1.1-.58-1.8-1.72-1.8-3.1v-8z" fill="#000000"/>
+    </mask>
+  </defs>
+  <path d="M13 15.5C13 13.57 14.57 12 16.5 12h9c1.93 0 3.5 1.57 3.5 3.5v7c0 1.93-1.57 3.5-3.5 3.5h-4.3l-4.05 3.1c-.62.48-1.35.04-1.35-.74V26c-1.1-.58-1.8-1.72-1.8-3.1v-7.4z" fill="#2fa79b" mask="url(#agent-bus-cut)"/>
+  <path d="M5 9.5C5 7.57 6.57 6 8.5 6h9C19.43 6 21 7.57 21 9.5v7c0 1.93-1.57 3.5-3.5 3.5H12.2l-4.05 3.1c-.62.48-1.35.04-1.35-.74V20.6c-1.1-.58-1.8-1.72-1.8-3.1v-8z" fill="#4f7cff"/>
+  <circle cx="10" cy="13" r="1.25" fill="#ffffff"/>
+  <circle cx="14" cy="13" r="1.25" fill="#ffffff"/>
+  <circle cx="18" cy="13" r="1.25" fill="#ffffff"/>
+  <circle cx="21.5" cy="19.5" r="1.15" fill="#ffffff" fill-opacity="0.92"/>
+  <circle cx="25" cy="19.5" r="1.15" fill="#ffffff" fill-opacity="0.92"/>
+</svg>
