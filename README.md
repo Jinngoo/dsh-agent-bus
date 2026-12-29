@@ -28,7 +28,7 @@ DSH Host 插件：**同工作区在岗 agent 的发现与传话**。
 
 ## 安装
 
-前提：DSH 0.3.x（`engines.dsh: ^0.3.0-rc.4`）。纯 JS、零运行时依赖、无需构建。
+前提：DSH 0.4.x（`engines.dsh: ^0.4.0-rc.1`）。纯 JS、零运行时依赖、无需构建。0.1.x 面向 DSH 0.3.x。
 
 GitHub 直装：
 
@@ -83,10 +83,20 @@ dsh plugin --profile <profile> add git+https://github.com/Jinngoo/dsh-agent-bus.
 ## 验证情况
 
 - **单元/集成测试**（`npm test`，13 个用例全过，假 ctx）：两个 live agent 互发、`wait_ms` 等待/超时/迟到回复、跨进程心跳卡与信箱、过期卡、限流、截断、投递失败重试与丢弃、销毁清理、路径穿越拒绝。
-- **真实 DSH Host（0.3.0-rc.4，web profile）**：
+- **真实 DSH Host（0.3.0-rc.4，web profile；0.4.0-rc.1 的源码核对与单测见下）**：
   - 插件经 `plugin_manager install_bundle` 安装，`include:agent-bus` 为 `active`，两个工具出现在 Host 工具清单里；
   - 本会话（lead）的 `workspace_agents` 正常列出自己；用 `tests/live-peer-reply.mjs` 模拟另一个 DSH 进程写心跳卡 + 回信：`workspace_agents` 识别为 `other DSH process`，`workspace_message` 带 `wait_ms` 发出后收到回复（`timedOut:false`），回复以下一步 `<system-reminder>` 消息到达；
   - 两个真实独立会话互发：新会话调用 `workspace_agents` 看到 lead，并用 `workspace_message` 把消息送到 lead 的下一个 step；lead 用 `reply_to` 回信，新会话的确认回到 lead；空闲会话被新消息唤醒；子会话结束后其心跳卡被轮询器自动移除。
 - **未验证**：两个真实 DSH Host 进程同时在线互发的完整往返（跨进程方向用脚本模拟的另一进程验证了「写心跳卡 → 被发现 → 读信 → 回信 → 本进程收到」全链路，没有起第二个真实 Host）；空闲目标的真实唤醒（单测断言 `agent.steer` 被调用，DSH 文档说 idle 会开新 turn）；浏览器里插件页的图标/文案渲染（未开页面目视检查）。
 
-> 设计依据：DSH 0.3.0-rc.4 的 `ctx.agents`、`ctx.sessionQuery.readTitle`、`agent.steer()` 与 `agent-message` 来源定义（`packages/core/agent/src/runtime-types.ts`、`packages/subagent/subagent/src/continuation-messages.ts`）。
+> 设计依据：DSH 0.4.0-rc.1 的 `ctx.agents`、`ctx.sessionQuery.readTitle`、`agent.steer()` 与 `agent-message` 来源定义（`packages/core/agent/src/index.ts`、`packages/session-query/session-query/src/index.ts`、`packages/core/agent/src/runtime-types.ts`、`packages/subagent/subagent/src/continuation-messages.ts`）。
+
+## 兼容性复核（DSH 0.4.0-rc.1，2026-12-29）
+
+当前版本 **0.2.0**，面向 DSH 0.4.0-rc.1（`engines.dsh: ^0.4.0-rc.1`）。对照目标源码核对，核心逻辑无需改动：
+
+- `ctx.agents.get(id)` 仍返回 `Agent | undefined`，`list()` 仍返回 `Agent[]`（`packages/core/agent/src/index.ts:544, 552`）；`Agent.status`、`Agent.session`、`Agent.steer(UserMessage)` 仍存在（`runtime-types.ts:230-236, 304`）。
+- `SessionHeader.cwd` 与 `SessionHeader.origin` 仍是持久化字段（`packages/core/session/src/types.ts:98-148`），文件总线按原始工作目录分组的前提不变；`ctx.agents.list()` 仍只列本进程 live Agent，跨进程发现仍依赖心跳卡。
+- `ctx.tools.register()` 仍接受 `host: 'independent'`、`isConcurrencySafe`、`output: { schema, render }` 与 `execute(args, exec)`；`exec.agent` / `exec.signal` 仍传入（`packages/core/tools/src/contracts.ts`、`pipeline.ts`）。
+- `ctx.get('sessionQuery').readTitle(sessionId)` 仍存在（`packages/session-query/session-query/src/index.ts:239`）；`agent-message` 的 `{ kind: 'agent-message', form: 'relay', senderSessionId }` 来源仍是 DSH 内置形态（`packages/session/tool-session-control/src/index.ts:125`）。
+- 本次 `node --test tests/bus.test.mjs tests/plugin.test.mjs` **13/13 PASS**（假 ctx 单测；不依赖 DSH 运行时）。2026-12-29 本机真实 web profile 重载后 `include:agent-bus` 为 `active`，已实测 `workspace_agents` 正常列出本进程会话；跨进程互发与空闲唤醒的实机验证仍见上方「未验证」清单。
