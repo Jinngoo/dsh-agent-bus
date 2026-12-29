@@ -152,3 +152,9 @@ dsh plugin --profile <profile> add git+https://github.com/Jinngoo/dsh-agent-bus.
 - `ctx.tools.register()` 仍接受 `host: 'independent'`、`isConcurrencySafe`、`output: { schema, render }` 与 `execute(args, exec)`；`exec.agent` / `exec.signal` 仍传入（`packages/core/tools/src/contracts.ts`、`pipeline.ts`）。
 - `ctx.get('sessionQuery').readTitle(sessionId)` 仍存在（`packages/session-query/session-query/src/index.ts:239`）；`agent-message` 的 `{ kind: 'agent-message', form: 'relay', senderSessionId }` 来源仍是 DSH 内置形态（`packages/session/tool-session-control/src/index.ts:125`）。
 - 本次 `npm test` **24/24 PASS**（假 ctx 单测 + 内存版 Remote plugin stream 的跨机集成测试；不依赖 DSH 运行时）。2026-12-29 本机真实 web profile 重载后 `include:agent-bus` 为 `active`。
+
+## 许可
+
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)
+
+本项目采用 **MIT + No Capture License（MITNC-1.1）**，属于 source-available（非 OSI 开源）许可证。完整条款见 [LICENSE](LICENSE)。

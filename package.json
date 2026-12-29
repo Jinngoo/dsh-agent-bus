@@ -3,7 +3,7 @@
   "version": "0.3.1",
   "description": "DSH Host 插件：同工作区在岗 agent 的发现与传话。基于工作区目录下的文件总线（.dsh/agent-bus），跨会话、跨 DSH 进程列出同工作目录下在岗的 agent，并支持带等待的询问与通知，让并行工作的多个 agent 能就并发改动互相确认。",
   "author": "Jinngoo <jinngoo@qq.com> (https://github.com/Jinngoo)",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "type": "module",
   "main": "src/index.js",
   "exports": {
