@@ -46,6 +46,7 @@ import {
   mailDir, newMessageId, normalizeRoot, peersDir, pruneIfOld, readJsonBounded, removeFileQuietly,
   resolveBusDir, samePath, writeBusMessage, writePeerCard,
 } from './bus.js'
+import { REMOTE_ENDPOINT, createStreamHandler, openExchange, sanitizePresenceRow } from './remote.js'
 
 const PREFIX = '[agent-bus]'
 const LOG_THROTTLE_MS = 60_000
@@ -68,6 +69,33 @@ const DEFAULTS = {
   maxMessagesPerMinute: 20,
   includeSubagents: false,
   waitMaxMs: 120000,
+  room: '',
+  remotePeers: [],
+  remoteTimeoutMs: 6000,
+  remoteCacheMs: 3000,
+}
+
+/**
+ * Normalize the configured remote peers: a list of `{ name?, deviceId }` (or
+ * bare device-id strings). A device id is the `hostId` shown by
+ * `remote_list_hosts`; a peer is only ever addressed when it is listed here.
+ * @param {unknown} raw
+ * @returns {{ deviceId: string, name: string }[]}
+ */
+function normalizeRemotePeers(raw) {
+  if (!Array.isArray(raw)) return []
+  const peers = []
+  for (const entry of raw) {
+    if (peers.length >= 32) break
+    const deviceId = typeof entry === 'string'
+      ? entry.trim()
+      : (entry !== null && typeof entry === 'object' && typeof entry.deviceId === 'string' ? entry.deviceId.trim() : '')
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(deviceId)) continue
+    if (peers.some(peer => peer.deviceId === deviceId)) continue
+    const rawName = entry !== null && typeof entry === 'object' && typeof entry.name === 'string' ? entry.name.trim() : ''
+    peers.push({ deviceId, name: (rawName === '' ? deviceId.slice(0, 8) : rawName).slice(0, 40) })
+  }
+  return peers
 }
 
 /**
@@ -91,6 +119,10 @@ function normalizeOptions(config) {
     maxMessagesPerMinute: integer(raw.maxMessagesPerMinute, DEFAULTS.maxMessagesPerMinute, 1, 600),
     includeSubagents: raw.includeSubagents === true,
     waitMaxMs: integer(raw.waitMaxMs, DEFAULTS.waitMaxMs, 1000, 600_000),
+    room: typeof raw.room === 'string' ? raw.room.trim().slice(0, 64) : '',
+    remotePeers: normalizeRemotePeers(raw.remotePeers),
+    remoteTimeoutMs: integer(raw.remoteTimeoutMs, DEFAULTS.remoteTimeoutMs, 1000, 30_000),
+    remoteCacheMs: integer(raw.remoteCacheMs, DEFAULTS.remoteCacheMs, 0, 60_000),
   }
 }
 
@@ -144,6 +176,15 @@ export function apply(ctx, config = {}) {
   /** @type {Set<string>} */
   const knownBusDirs = new Set()
   const state = { stopped: false, ticking: false, lastCleanupAt: 0 }
+  const remote = {
+    room: options.room,
+    peers: options.remotePeers,
+    active: options.room !== '' && options.remotePeers.length > 0,
+    /** @type {Map<string, any>} */
+    cache: new Map(),
+    /** @type {any} */
+    registeredHost: null,
+  }
 
   function warnOnce(key, message) {
     const now = Date.now()
@@ -367,6 +408,158 @@ export function apply(ctx, config = {}) {
     if (entry !== undefined) entry.settle({ timedOut: false })
   }
 
+  // ---------------------------------------------------------------------------
+  // Cross-machine transport: DS Harness Remote third-party plugin stream.
+  // Optional at runtime — when ds-harness-remote is absent, or `room` / the
+  // `remotePeers` list is empty, everything here is inert and the plugin stays
+  // a purely local file bus.
+  // ---------------------------------------------------------------------------
+
+  /** @param {string} serviceName */
+  function remoteService(serviceName) {
+    try {
+      return typeof ctx.get === 'function' ? ctx.get(serviceName) : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  /** Live Agents of this process, shaped for a remote discovery response. */
+  async function localPresenceRows() {
+    const rows = []
+    for (const live of liveAgents()) {
+      if (agentRoot(live) === undefined) continue
+      const origin = live.session?.header?.origin ?? null
+      if (!options.includeSubagents && origin === 'subagent') continue
+      rows.push({
+        id: live.id,
+        title: await titleFor(live),
+        status: live.status === 'running' ? 'running' : 'idle',
+      })
+      if (rows.length >= MAX_PEER_ROWS) break
+    }
+    rows.sort((a, b) => Number(b.status === 'running') - Number(a.status === 'running') || a.title.localeCompare(b.title))
+    return rows
+  }
+
+  /**
+   * Answer one frame that arrived on our plugin stream. The peer must be a
+   * configured remote peer and name the same room; a `send` is only accepted
+   * for a local Agent that is live right now. Never throws: the stream handler
+   * turns any failure into an error frame.
+   * @param {any} frame
+   * @param {string} peerDeviceId
+   */
+  async function handleRemoteRequest(frame, peerDeviceId) {
+    if (!remote.active) return { v: 1, t: 'error', ok: false, error: 'REMOTE_DISABLED' }
+    if (remote.peers.some(peer => peer.deviceId === peerDeviceId) !== true) {
+      return { v: 1, t: 'error', ok: false, error: 'PEER_NOT_CONFIGURED' }
+    }
+    if (typeof frame.room !== 'string' || frame.room !== remote.room) {
+      return { v: 1, t: 'error', ok: false, error: 'ROOM_MISMATCH' }
+    }
+    if (frame.t === 'discover') {
+      return { v: 1, t: 'presence', ok: true, room: remote.room, host, agents: await localPresenceRows() }
+    }
+    if (frame.t === 'send') {
+      const msg = frame.message
+      if (!isBusMessage(msg) || msg.to === msg.from) return { v: 1, t: 'error', ok: false, error: 'INVALID_MESSAGE' }
+      let target
+      try {
+        target = ctx.agents.get(msg.to)
+      } catch {
+        target = undefined
+      }
+      if (target === undefined || target === null) return { v: 1, t: 'error', ok: false, error: 'TARGET_UNAVAILABLE' }
+      try {
+        target.steer(incomingMessage(msg))
+      } catch (error) {
+        warnOnce('remote-steer', `cannot deliver a remote message: ${errorText(error)}`)
+        return { v: 1, t: 'error', ok: false, error: 'DELIVERY_FAILED' }
+      }
+      settleWaiter(msg.to, msg)
+      return { v: 1, t: 'ack', ok: true, messageId: msg.id }
+    }
+    return { v: 1, t: 'error', ok: false, error: 'UNKNOWN_REQUEST' }
+  }
+
+  const remoteStreamHandler = createStreamHandler(handleRemoteRequest, {
+    timeoutMs: options.remoteTimeoutMs + 4000,
+    log: message => warnOnce('remote-stream', message),
+  })
+
+  /**
+   * Register our plugin stream once the Remote host runtime is available.
+   * Idempotent per runtime object; the tick retries when Remote loads late or
+   * is replaced. The Remote plugin owns the returned disposer and removes our
+   * registration when this plugin unloads.
+   */
+  function tryRegisterRemote() {
+    if (!remote.active) return
+    const service = remoteService('dsHarnessRemote')
+    if (service !== remote.registeredHost) remote.registeredHost = null
+    if (remote.registeredHost !== null) return
+    if (typeof service?.registerPluginStream !== 'function') return
+    try {
+      service.registerPluginStream(ctx, REMOTE_ENDPOINT, remoteStreamHandler)
+      remote.registeredHost = service
+    } catch (error) {
+      warnOnce('remote-register', `cannot register the agent-bus remote stream: ${errorText(error)}`)
+    }
+  }
+
+  /**
+   * Ask every configured remote peer for its on-duty agents. A short cache
+   * keeps workspace_agents cheap; routing a message uses `force` for a fresh
+   * answer. One unreachable peer never fails the whole listing.
+   * @param {{ force?: boolean }} [flags]
+   */
+  async function discoverRemotePeers({ force = false } = {}) {
+    const result = { rows: [], unavailable: [] }
+    if (!remote.active) return result
+    const client = remoteService('dsHarnessRemoteClient')
+    const now = Date.now()
+    for (const peer of remote.peers) {
+      const cached = remote.cache.get(peer.deviceId)
+      if (!force && cached !== undefined && now - cached.at <= options.remoteCacheMs) {
+        if (cached.ok) result.rows.push(...cached.rows.map(row => ({ ...row })))
+        else result.unavailable.push({ ...cached.unavailable })
+        continue
+      }
+      if (client === undefined || typeof client.openPluginStream !== 'function') {
+        const unavailable = { name: peer.name, reason: 'DS Harness Remote is not available in this DSH host' }
+        remote.cache.set(peer.deviceId, { at: now, ok: false, unavailable })
+        result.unavailable.push({ ...unavailable })
+        continue
+      }
+      try {
+        const response = await openExchange(
+          client, ctx, peer.deviceId,
+          { t: 'discover', room: remote.room },
+          { timeoutMs: options.remoteTimeoutMs },
+        )
+        if (response.t !== 'presence' || response.ok !== true) {
+          throw new Error(typeof response.error === 'string' ? response.error : 'unexpected remote response')
+        }
+        const rows = []
+        for (const candidate of Array.isArray(response.agents) ? response.agents : []) {
+          const row = sanitizePresenceRow(candidate)
+          if (row === undefined) continue
+          rows.push({ ...row, reach: 'remote', isSelf: false, host: peer.name, deviceId: peer.deviceId })
+          if (rows.length >= MAX_PEER_ROWS) break
+        }
+        remote.cache.set(peer.deviceId, { at: now, ok: true, rows: rows.map(row => ({ ...row })) })
+        result.rows.push(...rows)
+      } catch (error) {
+        const reason = (errorText(error) || 'unreachable').slice(0, 240)
+        const unavailable = { name: peer.name, reason }
+        remote.cache.set(peer.deviceId, { at: now, ok: false, unavailable })
+        result.unavailable.push({ ...unavailable })
+      }
+    }
+    return result
+  }
+
   /**
    * One mailbox drain for one exact live Agent. Each file is claimed by rename
    * before delivery, so two processes can never both deliver it; a failed steer
@@ -532,6 +725,7 @@ export function apply(ctx, config = {}) {
     if (state.stopped || state.ticking) return
     state.ticking = true
     try {
+      tryRegisterRemote()
       const now = Date.now()
       const live = liveAgents()
       const liveIds = new Set()
@@ -633,7 +827,24 @@ export function apply(ctx, config = {}) {
 
     const peers = await collectPeers(agent, { forRouting: true })
     const target = peers.rows.find(row => row.id === to)
-    if (target === undefined) {
+    let remoteTarget
+    if (target === undefined && remote.active) {
+      const discovered = await discoverRemotePeers({ force: true })
+      remoteTarget = discovered.rows.find(row => row.id === to)
+      if (remoteTarget === undefined) {
+        const localListed = (await collectPeers(agent)).rows.filter(row => !row.isSelf)
+        const names = [
+          ...localListed.map(row => `${row.id} (${row.title || 'untitled'}, ${row.status})`),
+          ...discovered.rows.map(row => `${row.id} (${row.title || 'untitled'}, ${row.status}, remote: ${row.host})`),
+        ]
+        const known = names.length === 0 ? 'none' : names.join('; ')
+        const unavailable = discovered.unavailable.length === 0
+          ? ''
+          : ` Remote peers unavailable: ${discovered.unavailable.map(item => `${item.name} (${item.reason})`).join('; ')}.`
+        throw new Error(`no on-duty agent with session id ${to} in this room. On-duty peers: ${known}.${unavailable} Call workspace_agents to refresh the list.`)
+      }
+    }
+    if (target === undefined && remoteTarget === undefined) {
       const listed = (await collectPeers(agent)).rows.filter(row => !row.isSelf)
       const known = listed.length === 0
         ? 'none'
@@ -649,6 +860,51 @@ export function apply(ctx, config = {}) {
     /** @type {any} */
     const message = { v: BUS_VERSION, id: messageId, from: agent.id, fromTitle, to, text, sentAt: now }
     if (replyTo !== undefined) message.replyTo = replyTo
+
+    if (remoteTarget !== undefined) {
+      // Remote path: one request / one response over a Remote plugin stream.
+      // A send is never retried automatically after an unknown outcome.
+      const client = remoteService('dsHarnessRemoteClient')
+      if (client === undefined || typeof client.openPluginStream !== 'function') {
+        throw new Error('DS Harness Remote is not available in this DSH host, so remote messaging is unavailable')
+      }
+      let waiter
+      if (waitMs > 0) {
+        waiter = waitForReply(agent.id, messageId, waitMs, signal)
+        waiter.catch(() => {})
+      }
+      const cancelWaiter = (reason) => {
+        const entry = waiters.get(`${agent.id}|${messageId}`)
+        if (entry !== undefined) entry.fail(new Error(reason))
+      }
+      let response
+      try {
+        response = await openExchange(
+          client, ctx, remoteTarget.deviceId,
+          { t: 'send', room: remote.room, message },
+          { timeoutMs: options.remoteTimeoutMs, signal },
+        )
+      } catch (error) {
+        cancelWaiter('remote delivery was not confirmed')
+        throw new Error(`remote delivery to ${remoteTarget.host} (session ${to}) was not confirmed: ${errorText(error)}. The message may or may not have reached the agent; do not resend automatically — check workspace_agents or tell the user.`)
+      }
+      if (response.t !== 'ack' || response.ok !== true) {
+        const reason = typeof response.error === 'string' ? response.error : 'unknown reason'
+        cancelWaiter(`remote rejected the message: ${reason}`)
+        const helpful = reason === 'TARGET_UNAVAILABLE'
+          ? 'the remote agent is no longer on duty'
+          : reason === 'ROOM_MISMATCH'
+            ? 'the remote host\'s agent-bus uses a different room'
+            : reason === 'PEER_NOT_CONFIGURED'
+              ? 'this machine is not in the remote host\'s remotePeers list'
+              : reason
+        throw new Error(`remote host ${remoteTarget.host} rejected the message for session ${to}: ${helpful}`)
+      }
+      if (waitMs <= 0) return { messageId, delivered: true }
+      const result = await waiter
+      return { messageId, delivered: true, timedOut: result.timedOut }
+    }
+
     try {
       await writeBusMessage(busDir, message)
     } catch (error) {
@@ -678,14 +934,27 @@ export function apply(ctx, config = {}) {
             id: { type: 'string' },
             title: { type: 'string' },
             status: { type: 'string', enum: ['running', 'idle'] },
-            reach: { type: 'string', enum: ['same_process', 'other_process'] },
+            reach: { type: 'string', enum: ['same_process', 'other_process', 'remote'] },
             is_self: { type: 'boolean' },
+            host: { type: 'string' },
           },
           required: ['id', 'title', 'status', 'reach', 'is_self'],
         },
       },
+      unavailable: {
+        type: 'array',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            name: { type: 'string' },
+            reason: { type: 'string' },
+          },
+          required: ['name', 'reason'],
+        },
+      },
     },
-    required: ['agents'],
+    required: ['agents', 'unavailable'],
   }
 
   ctx.tools.register({
@@ -693,7 +962,8 @@ export function apply(ctx, config = {}) {
     host: 'independent',
     description:
       'List the agents currently on duty in your workspace: DSH sessions whose working directory is the same as yours, '
-      + 'whether they run in this DSH process or another one. Each row shows the session id, its title (what it is working on), '
+      + 'whether they run in this DSH process or another one, plus agents of configured remote machines in the same room '
+      + '(reach "remote"). Each row shows the session id, its title (what it is working on), '
       + 'running or idle, and how it is reached; the list includes you. Call this when a file changed unexpectedly, before '
       + 'overwriting a conflicting change, or whenever you need to ask a peer what they changed. Use the session id with '
       + 'workspace_message to reach one of them.',
@@ -702,16 +972,22 @@ export function apply(ctx, config = {}) {
     output: {
       schema: agentsOutput,
       render(_args, value) {
-        const lines = ['Agents on duty in this workspace (same working directory):']
+        const lines = ['Agents on duty (same workspace locally, plus configured remote peers of this room):']
         for (const row of value.agents) {
           const name = row.title.length > 0 ? JSON.stringify(row.title) : '(untitled)'
-          const tags = `${row.status}, ${row.reach === 'other_process' ? 'other DSH process' : 'this process'}`
+          const where = row.reach === 'remote'
+            ? `remote: ${row.host || 'remote host'}`
+            : row.reach === 'other_process' ? 'other DSH process' : 'this process'
+          const tags = `${row.status}, ${where}`
           lines.push(row.is_self
             ? `- you ${name} — session ${row.id} [${tags}]`
             : `- ${name} — session ${row.id} [${tags}]`)
         }
         if (!value.agents.some(row => row.is_self === false)) {
           lines.push('No other agent is on duty right now. Messages can only be sent to agents on this list (other than yourself).')
+        }
+        if (value.unavailable.length > 0) {
+          lines.push(`Remote peers not reached: ${value.unavailable.map(item => `${item.name} (${item.reason})`).join('; ')}`)
         }
         return [{ type: 'text', text: lines.join('\n') }]
       },
@@ -720,14 +996,26 @@ export function apply(ctx, config = {}) {
       const agent = requireAgent(exec, 'workspace_agents')
       try {
         const peers = await collectPeers(agent)
+        const remoteState = await discoverRemotePeers()
         return {
-          agents: peers.rows.map(row => ({
-            id: row.id,
-            title: row.title || '',
-            status: row.status,
-            reach: row.reach,
-            is_self: row.isSelf,
-          })),
+          agents: [
+            ...peers.rows.map(row => ({
+              id: row.id,
+              title: row.title || '',
+              status: row.status,
+              reach: row.reach,
+              is_self: row.isSelf,
+            })),
+            ...remoteState.rows.map(row => ({
+              id: row.id,
+              title: row.title || '',
+              status: row.status,
+              reach: 'remote',
+              is_self: false,
+              host: row.host,
+            })),
+          ],
+          unavailable: remoteState.unavailable.map(item => ({ name: item.name, reason: item.reason })),
         }
       } catch (error) {
         throw new Error(`workspace_agents failed: ${errorText(error)}`)
@@ -740,11 +1028,13 @@ export function apply(ctx, config = {}) {
     host: 'independent',
     description:
       'Send a message to another agent on duty in your workspace (use a session id from workspace_agents). '
+      + 'The target may be local or an agent on a configured remote machine in the same room. '
       + 'A running target receives it at its next step boundary; an idle target starts a new turn with it. '
       + 'Set wait_ms to wait for the target\'s reply before returning; the reply then arrives as your next input message. '
       + 'If the wait times out the message stays delivered and a late reply still wakes you. Pass reply_to with the message id '
       + 'shown in an incoming message when answering it. Keep messages short and self-contained: who you are, what you '
-      + 'observed or changed, and what you need.',
+      + 'observed or changed, and what you need. A remote send is not retried automatically when its outcome is unknown: '
+      + 'if the tool reports an unconfirmed delivery, check workspace_agents before sending again.',
     parameters: {
       type: 'object',
       additionalProperties: false,

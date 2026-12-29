@@ -14,8 +14,13 @@
 #   maxMessagesPerMinute:   每个会话每分钟最多发送条数（默认 20）
 #   includeSubagents:       是否把子 agent 也列进 workspace_agents（默认 false）
 #   waitMaxMs:              workspace_message 的 wait_ms 上限（默认 120000）
+#   room:                   跨机协作的逻辑房间名（默认 ''，空 = 不启用跨机）
+#   remotePeers:            对端机器列表 [{ name, deviceId }]（默认 []；deviceId 即 remote_list_hosts 的 hostId）
+#   remoteTimeoutMs:        每次跨机请求（discover / send）超时毫秒（默认 6000，范围 1000–30000）
+#   remoteCacheMs:          workspace_agents 的远端发现结果缓存毫秒（默认 3000）
 #
-# 只插入一行，不改 profile 的 cordis.patch.yml，也不写 $DSH_HOME。
+# 跨机协作需要在各机器的 profile 里给本行覆盖 room / remotePeers，并在 Remote 的
+# 「第三方插件授权」里允许本插件的流（stream agent-bus/bus）。
 - insert:
     - id: agent-bus
       name: '@jinngoo/dsh-agent-bus'
