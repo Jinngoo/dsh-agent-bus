@@ -130,9 +130,22 @@ dsh plugin --profile <profile> add git+https://github.com/Jinngoo/dsh-agent-bus.
 
 > 设计依据：DSH 0.4.0-rc.1 的 `ctx.agents`、`ctx.sessionQuery.readTitle`、`agent.steer()` 与 `agent-message` 来源定义（`packages/core/agent/src/index.ts`、`packages/session-query/session-query/src/index.ts`、`packages/core/agent/src/runtime-types.ts`、`packages/subagent/subagent/src/continuation-messages.ts`）。
 
+## 跨机实测记录（2026-12-29，v0.3.1）
+
+环境：Windows（DSH 0.4.0-rc.1，profile web，agent-bus 0.3.1）↔ macOS `JindeMac-mini.local`（DSH 0.4.0-rc.1，profile web，agent-bus 0.3.1）；两端 `ds-harness-remote` 0.6.13，同一账号并已建立设备信任。
+
+配置：两端 Remote 的第三方插件授权（`remoteRpcPluginGrants`）放行 `@jinngoo/dsh-agent-bus` 的 `stream agent-bus/bus`；两端 `agent-bus` 用同一个 `room: jinnan-dev`，`remotePeers` 各写对方的 host `deviceId`（即 `remote_list_hosts` 的 `hostId`，Windows ↔ Mac 互指）。
+
+结果：
+
+- **双向发现**：Windows 的 `workspace_agents` 列出 Mac 的 10 个在岗会话（`remote: JindeMac-mini`，含 idle），Mac 侧也列出 Windows 的 4 个会话（`remote: JinNanPC`）。
+- **带等待的提问 / 回复**：Windows 调 `workspace_message({ to: "session-442307be-…", wait_ms: 60000 })` 发到 Mac 会话；Mac 会话在下一步收到带发送者与消息 id 的 `<system-reminder>`，用 `workspace_message({ text: "MAC-B-OK：…", reply_to: "m-my8ja4yy-ab4effc0" })` 回复；Windows 的等待解除（`timedOut:false`），回复 `m-my8ja4nc-f22de734` 作为下一步消息到达（`This answers your message m-my8ja4yy-ab4effc0`）。
+- **过程中确认的坑**：① DS Harness Remote 同一安装的 host 设备 id 与 client 设备 id 不同，入站不能拿 `remotePeers` 里的 host id 做白名单（v0.3.1 起入站以 Remote 认证/授信 + room 一致为准）；② `github:` 来源的插件升级后要触发一次 Host 重组（例如改一行 profile patch 注释）才会加载新代码；③ 两端都要在 Remote 的第三方插件授权里放行本插件的 stream，且 `remotePeers` 填的是对方的 host `deviceId`。
+- **未覆盖**：3 台及以上 / 多 room 并存、Remote 断线重连或重启后的恢复、非 macOS 对端、Remote 插件未来版本的接口变化。
+
 ## 兼容性复核（DSH 0.4.0-rc.1，2026-12-29）
 
-当前版本 **0.3.0**，面向 DSH 0.4.0-rc.1（`engines.dsh: ^0.4.0-rc.1`）。对照目标源码核对，核心逻辑无需改动：
+当前版本 **0.3.1**，面向 DSH 0.4.0-rc.1（`engines.dsh: ^0.4.0-rc.1`）。对照目标源码核对，核心逻辑无需改动：
 
 - `ctx.agents.get(id)` 仍返回 `Agent | undefined`，`list()` 仍返回 `Agent[]`（`packages/core/agent/src/index.ts:544, 552`）；`Agent.status`、`Agent.session`、`Agent.steer(UserMessage)` 仍存在（`runtime-types.ts:230-236, 304`）。
 - `SessionHeader.cwd` 与 `SessionHeader.origin` 仍是持久化字段（`packages/core/session/src/types.ts:98-148`），文件总线按原始工作目录分组的前提不变；`ctx.agents.list()` 仍只列本进程 live Agent，跨进程发现仍依赖心跳卡。
