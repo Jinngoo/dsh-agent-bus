@@ -276,7 +276,7 @@ test('an unreachable remote peer is reported without hiding local peers', async 
   )
 })
 
-test('a room mismatch and an unconfigured caller are refused by the remote host', async (t) => {
+test('the remote host refuses a different room and accepts a same-room caller even when the caller is not in its outbound remotePeers list', async (t) => {
   const net = createRemoteNet()
   const win = await makeMachine(t, {
     deviceId: WIN_DEVICE, net, agentId: WIN, title: 'win-agent', cwdTag: 'win3',
@@ -293,7 +293,9 @@ test('a room mismatch and an unconfigured caller are refused by the remote host'
   assert.match(mismatch.unavailable[0].reason, /ROOM_MISMATCH/)
   assert.equal(macB.harness.definitions.has('workspace_agents'), true)
 
-  // Mac is in the same room but does not list Windows as a peer: the Mac refuses the caller.
+  // The host and client identities of one install differ, so inbound callers are
+  // not required to appear in the receiver's outbound remotePeers list. The room
+  // is the application-level filter on top of Remote's authenticated transport.
   const net2 = createRemoteNet()
   const win2 = await makeMachine(t, {
     deviceId: WIN_DEVICE, net: net2, agentId: WIN, title: 'win-agent', cwdTag: 'win3c',
@@ -304,9 +306,11 @@ test('a room mismatch and an unconfigured caller are refused by the remote host'
     config: { room: 'proj-x', remotePeers: [{ name: 'Other', deviceId: 'other-device-0003' }] },
   })
   await waitFor(() => net2.hasHandler(MAC_DEVICE, 'agent-bus/bus'))
-  const refused = await win2.harness.call('workspace_agents', {}, win2.agent)
-  assert.deepEqual(refused.agents.map(row => row.id), [WIN])
-  assert.match(refused.unavailable[0].reason, /PEER_NOT_CONFIGURED/)
+  const accepted = await win2.harness.call('workspace_agents', {}, win2.agent)
+  assert.deepEqual(accepted.agents.map(row => row.id), [WIN, MAC])
+  assert.equal(accepted.agents[1].reach, 'remote')
+  assert.equal(accepted.agents[1].host, 'Mac')
+  assert.deepEqual(accepted.unavailable, [])
 })
 
 test('without room + peers configured the remote transport stays inert', async (t) => {

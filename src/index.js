@@ -452,9 +452,12 @@ export function apply(ctx, config = {}) {
    */
   async function handleRemoteRequest(frame, peerDeviceId) {
     if (!remote.active) return { v: 1, t: 'error', ok: false, error: 'REMOTE_DISABLED' }
-    if (remote.peers.some(peer => peer.deviceId === peerDeviceId) !== true) {
-      return { v: 1, t: 'error', ok: false, error: 'PEER_NOT_CONFIGURED' }
-    }
+    // Inbound peers are authenticated and trusted by DS Harness Remote itself
+    // (device trust + the host owner's per-plugin stream grant). `remotePeers`
+    // controls which devices this machine dials out to; requiring the caller's
+    // device id to appear there would break the host/client identity split
+    // (each install has a distinct host and client device id). The room name is
+    // the application-level filter on top of Remote's transport trust.
     if (typeof frame.room !== 'string' || frame.room !== remote.room) {
       return { v: 1, t: 'error', ok: false, error: 'ROOM_MISMATCH' }
     }
@@ -895,9 +898,7 @@ export function apply(ctx, config = {}) {
           ? 'the remote agent is no longer on duty'
           : reason === 'ROOM_MISMATCH'
             ? 'the remote host\'s agent-bus uses a different room'
-            : reason === 'PEER_NOT_CONFIGURED'
-              ? 'this machine is not in the remote host\'s remotePeers list'
-              : reason
+            : reason
         throw new Error(`remote host ${remoteTarget.host} rejected the message for session ${to}: ${helpful}`)
       }
       if (waitMs <= 0) return { messageId, delivered: true }

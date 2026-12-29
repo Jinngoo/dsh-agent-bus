@@ -50,7 +50,7 @@ DSH Host 插件：**同工作区在岗 agent 的发现与传话**。
 - **发现**：`workspace_agents` 向每个配置的远端 peer 打开一条 Remote plugin stream（`openPluginStream(ctx, deviceId, '@jinngoo/dsh-agent-bus', 'agent-bus/bus')`），发 `{"t":"discover","room":...}`；对端校验 `peerDeviceId` 是自己配置的 peer 且 `room` 相同后，返回它本进程的 live agents（id / 标题 / running|idle）。结果缓存 3s；连不上/被拒的 peer 列在 `unavailable` 里，不影响本地列表。
 - **发消息**：目标在远端时发 `{"t":"send","room":...,"message":{...}}`；对端校验通过后 `agent.steer()` 交给目标并回 `ack`。`reply_to` 的回复走同一机制回到发起方：命中 waiter 就解除 `wait_ms` 等待，同时照常作为下一步输入进入会话。
 - **协议**：一条流 = 一个 newline-delimited JSON 请求 + 一个响应；不跨流复用、不在结果未知时自动重发（遵守 Remote 的「禁止自动重发未确认数据」）。默认超时 6s（`remoteTimeoutMs`）。
-- **安全**：只与 `remotePeers` 里显式列出的设备通信；入站 request 也会校验 `peerDeviceId` 在白名单里、`room` 一致。传输的账号/设备信任/P2P/E2E 由 DS Harness Remote 负责；本插件不新增密钥。
+- **安全**：出站只发往 `remotePeers` 里显式列出的设备。入站由 DS Harness Remote 自身认证与授信（对端是已配对/信任的同账号设备，且主机主人在 Remote「第三方插件授权」里放行了本插件的流），插件层再要求 `room` 一致。因为同一安装的 host 设备 id 与 client 设备 id 不同，入站不能用 `remotePeers` 的 host id 做白名单。传输的账号/设备信任/P2P/E2E 由 DS Harness Remote 负责；本插件不新增密钥。
 - **降级**：`ds-harness-remote` 不存在、版本不提供 `registerPluginStream/openPluginStream`、或未授权时，远端行显示在 `unavailable` 里，本地文件总线照常工作；插件加载不会被它拖垮。
 
 ## 安装
